@@ -1,0 +1,1246 @@
+'use strict';
+/* Shared chrome for the card prototypes: floating top/bottom bars, account menu,
+   Abgegeben sheet/popover, the pull-down commit capsule and the drop-into-dock flight. */
+(function () {
+  const $ = (id) => document.getElementById(id);
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const smoothstep = (e0, e1, x) => {
+    const t = clamp((x - e0) / (e1 - e0), 0, 1);
+    return t * t * (3 - 2 * t);
+  };
+  const rubberBand = (x, limit) => (x * limit) / (Math.abs(x) + limit);
+  const easeInOutCubic = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+  const wideQuery = window.matchMedia('(min-width: 744px)');
+  const isWide = () => wideQuery.matches;
+
+  // Damped spring, sub-stepped so stiff springs stay stable at low frame rates.
+  function springStep(val, vel, target, k, d, dt) {
+    const n = Math.max(1, Math.ceil(dt * 240));
+    const h = dt / n;
+    for (let i = 0; i < n; i++) {
+      vel += ((target - val) * k - vel * d) * h;
+      val += vel * h;
+    }
+    return [val, vel];
+  }
+
+  const S = (inner, size = 24, extra = '') =>
+    `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" ${extra}>${inner}</svg>`;
+
+  const ICONS = {
+    back: S('<path d="M14.5 4.75 7.25 12l7.25 7.25"/>', 22, 'stroke-width="2.4"'),
+    person: `<svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="8.1" r="4.1"/><path d="M4.4 19.3c1.25-3.5 4.2-5.3 7.6-5.3s6.35 1.8 7.6 5.3c.2.55-.2 1.1-.8 1.1H5.2c-.6 0-1-.55-.8-1.1z"/></svg>`,
+    check: S('<path d="M4.3 11.8 9.3 16.8 18.8 5.8"/>', 24, 'stroke-width="3"'),
+    checkSmall: S('<path d="M5.3 11.6 9.5 15.6 17.3 6.6"/>', 16, 'stroke-width="3"'),
+    search: S('<circle cx="10.75" cy="10.75" r="6.25"/><path d="m15.5 15.5 4.25 4.25"/>', 17, 'stroke-width="2.2"'),
+    clock: S('<circle cx="12" cy="12" r="8.75"/><path d="M12 7.25V12l3.1 1.9"/>', 15, 'stroke-width="2"'),
+    chevUp: S('<path d="M6.5 14.5 12 9l5.5 5.5"/>', 15, 'stroke-width="2.6"'),
+    xmark: S('<path d="M7 7l10 10M17 7 7 17"/>', 17, 'stroke-width="2.4"'),
+    lock: `<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M7 10V8a5 5 0 0 1 10 0v2h.5A2.5 2.5 0 0 1 20 12.5v7A2.5 2.5 0 0 1 17.5 22h-11A2.5 2.5 0 0 1 4 19.5v-7A2.5 2.5 0 0 1 6.5 10H7zm2.6 0h4.8V8a2.4 2.4 0 0 0-4.8 0v2z"/></svg>`,
+    steckbrief: S('<rect x="2.75" y="4.75" width="18.5" height="14.5" rx="3.2"/><circle cx="8.6" cy="10.4" r="2.1"/><path d="M5.6 15.9c.6-1.6 1.7-2.4 3-2.4s2.4.8 3 2.4M14.25 10h4.25M14.25 13.75h2.75"/>', 22, 'stroke-width="1.8"'),
+    gear: S('<circle cx="12" cy="12" r="3"/><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/>', 21, 'stroke-width="1.8"'),
+    logout: S('<path d="M13.5 4.75H7.25a2 2 0 0 0-2 2v10.5a2 2 0 0 0 2 2h6.25"/><path d="M10.75 12h9.5M17 8.5l3.5 3.5-3.5 3.5"/>', 21, 'stroke-width="1.9"'),
+    photo: `<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M5 4h14a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3zm3.5 4.2a1.8 1.8 0 1 0 0 3.6 1.8 1.8 0 0 0 0-3.6zM4.5 17.5h15l-4.4-5.5a1 1 0 0 0-1.56 0l-3.1 3.85-1.58-1.9a1 1 0 0 0-1.54 0L4.5 17.5z"/></svg>`,
+    quote: `<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M4.5 5h4.2A2.3 2.3 0 0 1 11 7.3v5.2c0 4.2-2.2 6.8-6.4 7.5a.8.8 0 0 1-.92-.8v-1.7c0-.4.28-.74.67-.84 1.85-.46 2.85-1.56 3.05-3.46H5.2A2.2 2.2 0 0 1 3 11V7.2A2.2 2.2 0 0 1 4.5 5zm10.5 0h4.2A2.3 2.3 0 0 1 21.5 7.3v5.2c0 4.2-2.2 6.8-6.4 7.5a.8.8 0 0 1-.92-.8v-1.7c0-.4.28-.74.67-.84 1.85-.46 2.85-1.56 3.05-3.46h-2.2A2.2 2.2 0 0 1 13.5 11V7.2A2.2 2.2 0 0 1 15 5z"/></svg>`,
+    sparkle: `<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2.4c.42 0 .79.26.93.66l1.95 5.66 5.66 1.95a.98.98 0 0 1 0 1.86l-5.66 1.95-1.95 5.66a.98.98 0 0 1-1.86 0l-1.95-5.66-5.66-1.95a.98.98 0 0 1 0-1.86l5.66-1.95 1.95-5.66c.14-.4.51-.66.93-.66z"/></svg>`,
+    // The portal's logo (deployables/portal/web/src/App.tsx, Mark): a tilted notebook with the year on it.
+    mark: `<svg class="brand-mark" viewBox="0 0 40 40" aria-hidden="true"><g transform="rotate(-7 20 20)"><path d="M5 4h30a2 2 0 0 1 2 2v28a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z" fill="#15181F"/><path d="M37 6v11H26a2 2 0 0 1-2-2V4h11a2 2 0 0 1 2 2z" fill="#D81E44"/><path d="M24 4v11a2 2 0 0 0 2 2h11" fill="none" stroke-width="1.5" stroke="var(--bg)"/><text x="4.5" y="31" font-size="21" font-weight="800" letter-spacing="-1.5" fill="#C8F23C" style="font-family: inherit">27</text><rect x="6" y="9" width="13" height="2.4" rx="1.2" fill="#F5F6EC"/></g></svg>`,
+    plus: S('<path d="M12 5.25v13.5M5.25 12h13.5"/>', 18, 'stroke-width="2.6"'),
+    ticket: S('<path d="M7.25 3.75h6.9l4.6 4.6v10.9a1.75 1.75 0 0 1-1.75 1.75H7.25A1.75 1.75 0 0 1 5.5 19.25V5.5a1.75 1.75 0 0 1 1.75-1.75z"/><path d="M14 4v4.5h4.5M8.75 12.75h6.5M8.75 16.25h4.25"/>', 21, 'stroke-width="1.8"'),
+    poll: S('<path d="M6.5 19.25v-6M12 19.25V4.75M17.5 19.25v-9.5"/>', 21, 'stroke-width="2.4"'),
+    folder: S('<path d="M3.75 7.25c0-.97.78-1.75 1.75-1.75h3.9l2.1 2.1h7a1.75 1.75 0 0 1 1.75 1.75v8.4a1.75 1.75 0 0 1-1.75 1.75h-13a1.75 1.75 0 0 1-1.75-1.75z"/>', 21, 'stroke-width="1.8"'),
+    bulb: `<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2.5a6.8 6.8 0 0 0-4.1 12.22c.68.52 1.1 1.32 1.1 2.18v.35A1.25 1.25 0 0 0 10.25 18.5h3.5A1.25 1.25 0 0 0 15 17.25v-.35c0-.86.42-1.66 1.1-2.18A6.8 6.8 0 0 0 12 2.5zM9.6 20a.9.9 0 0 0 0 1.8h4.8a.9.9 0 1 0 0-1.8H9.6z"/></svg>`,
+  };
+
+  /* ─────────────────────────── Pull-down commit capsule ───────────────────────────
+     Lives in the gap a pulled card leaves behind. Below the threshold it scales up
+     uniformly (fixed aspect) so it reaches exactly 100% card width at the threshold;
+     past the threshold the width stays locked and it only grows taller. */
+  class CommitPill {
+    constructor(el) {
+      this.el = el;
+      this.el.innerHTML = `<span class="pill-knob">${ICONS.check}</span>`;
+      this.icon = el.firstElementChild;
+      this.armed = false;
+      this.w = 0; this.vw = 0;
+      this.pop = 0; this.vpop = 0;
+      this.completing = false;
+      this.fade = 1;
+      this.last = null;
+      this.revealFrom = null; // e.g. 0.35: stay invisible for the first 35% of the pull
+    }
+    setArmed(a) {
+      if (a === this.armed) return;
+      this.armed = a;
+      this.el.classList.toggle('armed', a);
+      this.vpop += a ? 7 : -3;
+      if (a) this.vw += 420; // tiny elastic overshoot past the card edges
+    }
+    complete() {
+      if (!this.last) return;
+      this.completing = true;
+      this.el.classList.add('completing');
+      this.fade = 1;
+    }
+    reset() {
+      this.completing = false;
+      this.el.classList.remove('completing');
+      this.fade = 1;
+      this.setArmed(false);
+      this.w = 0; this.vw = 0; this.pop = 0; this.vpop = 0;
+      this.last = null;
+      this.el.style.opacity = '0';
+    }
+    draw(w, h, r, opacity, extraScale) {
+      const s = this.el.style;
+      s.width = w.toFixed(2) + 'px';
+      s.height = h.toFixed(2) + 'px';
+      s.borderRadius = Math.min(h / 2, r).toFixed(2) + 'px';
+      s.transform = `translate3d(${(-w / 2).toFixed(2)}px, ${this.m}px, 0) scale(${extraScale})`;
+      s.opacity = String(clamp(opacity, 0, 1));
+    }
+    // pull: how far the card currently sits below its resting slot.
+    // The well lives inside the card's resting footprint, inset by M on every side,
+    // so its corners are concentric with the card (radius R − M) and it is W − 2M wide.
+    step(pull, W, R, ARM, M, dt) {
+      W -= 2 * M;
+      R -= M;
+      this.m = M;
+      if (this.completing) {
+        this.fade -= dt / 0.16;
+        const f = this.last;
+        if (this.fade <= 0) { this.reset(); return false; }
+        this.draw(f.w, f.h, f.r, f.op * smoothstep(0, 1, this.fade), 1 - (1 - this.fade) * 0.04);
+        return true;
+      }
+      const h = Math.max(0, pull - 2 * M);
+      const hT = ARM - 2 * M;
+      const geomW = this.armed ? W : Math.min(W, (W * h) / hT);
+      [this.w, this.vw] = springStep(this.w, this.vw, geomW, 1100, 50, dt);
+      [this.pop, this.vpop] = springStep(this.pop, this.vpop, 0, 520, 20, dt);
+      const w = clamp(this.w, 0, W + 8);
+      const t = clamp(h / hT, 0, 1);
+      let op = smoothstep(10, 20, h);
+      if (this.revealFrom != null) op *= smoothstep(this.revealFrom, this.revealFrom + 0.14, t);
+      this.el.style.setProperty('--t', t.toFixed(3));
+      const iconScale = (this.armed ? 1 : clamp((h - 8) / 44, 0.4, 0.86)) * (1 + this.pop * 0.14);
+      this.icon.style.transform = `scale(${iconScale.toFixed(3)})`;
+      this.icon.style.opacity = String(smoothstep(18, 34, h));
+      this.draw(w, h, R, op, 1);
+      this.last = { w, h, r: R, op };
+      return (
+        Math.abs(geomW - this.w) > 0.25 || Math.abs(this.vw) > 0.5 ||
+        Math.abs(this.pop) > 0.002 || Math.abs(this.vpop) > 0.02
+      );
+    }
+  }
+
+  /* ─────────────────────────── Drop into the dock capsule ─────────────────────────── */
+  const Drop = {
+    // Offset from a card's resting centre (inside `host`) to the centre of the Abgegeben capsule.
+    target(host, H) {
+      const cap = $('abgBtn').getBoundingClientRect();
+      const st = host.getBoundingClientRect();
+      return {
+        x: cap.left + cap.width / 2 - (st.left + st.width / 2),
+        y: cap.top + cap.height / 2 - (st.top + H / 2),
+        scale: clamp(62 / H, 0.08, 0.2),
+      };
+    },
+    start(c, host, H) {
+      c.mode = 'dropping';
+      c.t = 0;
+      // A theme may hold the card in place for a beat (e.g. to let a stamp land).
+      const hold = (window.Theme && Theme.onDrop && Theme.onDrop(c.el, c.id)) || 0;
+      c.dur = 0.38;
+      c.caught = false;
+      c.t = -hold / c.dur;
+      c.from = { x: c.x, y: c.y, scale: c.scale, rot: c.rot || 0, opacity: c.opacity };
+      c.to = Drop.target(host, H);
+      c.el.style.pointerEvents = 'none';
+    },
+    step(c, dt) {
+      c.t += dt / c.dur;
+      const p = clamp(c.t, 0, 1);
+      const ex = easeInOutCubic(p);
+      const ey = p * (0.28 + 0.72 * p); // starts moving immediately, accelerates into the dock
+      c.x = lerp(c.from.x, c.to.x, ex);
+      c.y = lerp(c.from.y, c.to.y, ey);
+      c.scale = lerp(c.from.scale, c.to.scale, easeInOutCubic(Math.min(1, p * 1.08)));
+      c.rot = lerp(c.from.rot, 0, ex);
+      c.opacity = c.from.opacity * (1 - smoothstep(0.62, 1, p));
+      if (!c.caught && p > 0.84) { c.caught = true; UI.bounce(c.id); }
+      return p >= 1;
+    },
+  };
+
+  /* ─────────────────────────── Chrome (bars, menu, panel) ─────────────────────────── */
+  let opts = null;
+  let pendingCapsule = null;
+  const RING_C = 2 * Math.PI * 14.5;
+
+  // Links from the account menu keep a student account a student account (see page.js).
+  function acctLink(path) {
+    let konto = null;
+    try { konto = sessionStorage.getItem('abz-konto'); } catch (e) { /* no storage: plain link */ }
+    return konto === 'schueler' ? `${path}?konto=schueler` : path;
+  }
+  function mount(o) {
+    opts = o;
+    const top = document.createElement('div');
+    // Home: the logo at the left edge of the screen; for the team the mode toggle at the right edge and,
+    // in the middle, the heading of the section you have scrolled past. Where those would run into the
+    // content column (phones, small tablets), the team gets a tab bar instead and students keep the logo.
+    top.className = `top-chrome${o.brand ? ' home' : ''}${o.modes ? ' team' : ''}`;
+    top.id = 'topChrome';
+    top.innerHTML = `
+      <div class="top-row">
+        ${o.backHref ? `<a class="back-btn glass" href="${o.backHref}" aria-label="Zurück">${ICONS.back}</a>` : ''}
+        ${o.brand
+          ? `<span class="brand">${ICONS.mark}<span class="brand-word">AbiZeit<span>Betrug</span></span></span>
+             <span class="inline-title sec-title" id="secTitle" aria-hidden="true"></span>`
+          : `<span class="inline-title">${o.title}</span>`}
+        ${o.modes ? `<label class="mode-sw" id="modeSw">
+          <span class="mode-name" id="modeName" aria-hidden="true"></span>
+          <button type="button" class="sw" role="switch" id="modeSwitch" aria-label="${o.modes[1].label}" aria-checked="${o.mode === o.modes[1].id}"></button>
+        </label>
+        <div class="mode-seg glass" role="tablist" aria-label="Bereich" id="modeSeg">
+          ${o.modes.map((m) => `<button type="button" role="tab" data-mode="${m.id}">${m.label}</button>`).join('')}
+        </div>` : ''}
+      </div>`;
+    document.body.prepend(top);
+    top.prepend(edgeLayer('edge-top'));
+
+    const edge = document.createElement('div');
+    edge.className = 'edge-bottom';
+    const dock = document.createElement('nav');
+    dock.className = 'dock';
+    dock.setAttribute('aria-label', 'Leiste');
+    dock.innerHTML = `
+      <div class="dock-row${o.capsule === 'none' ? ' solo' : ''}">${o.capsule === 'none' ? '' : o.capsule === 'suche' ? `
+        <label class="dock-capsule cap-search" id="abgBtn">${ICONS.search}<input type="search" id="dockSearch" placeholder="${o.searchPlaceholder || 'Suchen'}" autocomplete="off" spellcheck="false" enterkeyhint="search" aria-label="${o.searchPlaceholder || 'Suchen'}" /></label>` : `
+        <button class="dock-capsule" id="abgBtn" type="button" aria-haspopup="dialog" aria-expanded="false">
+          <span class="ring" id="ring">
+            <svg class="ring-svg" viewBox="0 0 36 36" fill="none">
+              <circle class="ring-track" cx="18" cy="18" r="14.5" stroke-width="3.5"/>
+              <circle class="ring-fill" id="ringFill" cx="18" cy="18" r="14.5" stroke-width="3.5" stroke-linecap="round"
+                stroke-dasharray="${RING_C.toFixed(2)}" stroke-dashoffset="${RING_C.toFixed(2)}"/>
+            </svg>
+            <span class="ring-disc"></span>
+            <span class="ring-check">${ICONS.checkSmall}</span>
+          </span>
+          <span class="cap-text">
+            <span class="cap-title">Abgegeben</span>
+            <span class="cap-sub" id="capSub">–</span>
+          </span>
+          <span class="cap-chev">${ICONS.chevUp}</span>
+        </button>`}
+        <div class="menu-anchor">
+          <button class="dock-circle" id="accountBtn" type="button" aria-label="Konto" aria-haspopup="menu">
+            ${ICONS.person}<span class="badge-dot" id="badgeDot"></span>
+          </button>
+          <div class="menu" id="accountMenu" role="menu">
+            <a class="menu-item" id="steckbriefItem" role="menuitem" href="${acctLink('./steckbrief.html')}">
+              <span class="mi-icon">${ICONS.steckbrief}</span><span class="mi-label">Steckbrief</span><span class="mi-badge" id="steckbriefBadge">Offen</span>
+            </a>
+            <a class="menu-item" role="menuitem" href="${acctLink('./einstellungen.html')}">
+              <span class="mi-icon">${ICONS.gear}</span><span class="mi-label">Einstellungen</span>
+            </a>
+            <div class="menu-sep"></div>
+            <button class="menu-item destructive" type="button" role="menuitem" data-logout>
+              <span class="mi-icon">${ICONS.logout}</span><span class="mi-label">Abmelden</span>
+            </button>
+          </div>
+        </div>
+      </div>`;
+    edge.style.webkitMaskImage = edge.style.maskImage = `url(${easedTint({ maxAlpha: 0.9, reverse: true })})`;
+
+    // Everything that floats (bar, account menu, Abgegeben) lives on one layer with one shared shadow,
+    // so a menu never casts a shadow onto the bar it comes out of. The scrim sits underneath that layer.
+    const layer = document.createElement('div');
+    layer.className = 'float-layer';
+    const scrimRoot = document.createElement('div');
+    scrimRoot.className = 'scrim-root';
+    scrimRoot.id = 'scrimRoot';
+    scrimRoot.innerHTML = '<div class="scrim" id="scrim"></div>';
+    document.body.append(edge, scrimRoot, layer);
+    layer.append(dock);
+
+    const panelRoot = document.createElement('div');
+    panelRoot.className = 'panel-root';
+    panelRoot.id = 'panelRoot';
+    panelRoot.innerHTML = `
+      <section class="panel" id="panel" role="dialog" aria-modal="true" aria-labelledby="panelTitle">
+        <div id="panelGrip">
+          <div class="grabber"></div>
+          <div class="panel-head">
+            <h2 class="panel-title" id="panelTitle">Abgegeben</h2>
+            <button class="panel-close" id="panelClose" type="button" aria-label="Schließen">${ICONS.xmark}</button>
+          </div>
+        </div>
+        <div class="panel-body" id="panelBody"></div>
+      </section>`;
+    layer.append(panelRoot);
+
+    // "Ändern": the submitted poll opens as a card of its own above everything (it never goes back into
+    // the stack: a submitted answer can be changed, but not un-submitted).
+    const editRoot = document.createElement('div');
+    editRoot.className = 'edit-root';
+    editRoot.id = 'editRoot';
+    editRoot.innerHTML = '<div class="edit-scrim" id="editScrim"></div><div class="edit-host" id="editHost" role="dialog" aria-modal="true"></div>';
+    document.body.append(editRoot);
+
+    if (o.modes) {
+      // Two controls for one choice: the toggle (wide; off = Schüler, on = Redaktion, the current mode
+      // written next to it) and the tab bar (narrow). Both always show the same mode.
+      const sw = $('modeSwitch');
+      const name = $('modeName');
+      const seg = $('modeSeg');
+      let current = o.mode;
+      const mark = (id, animate) => {
+        current = id;
+        sw.setAttribute('aria-checked', String(id === o.modes[1].id));
+        name.textContent = o.modes.find((m) => m.id === id).label;
+        seg.querySelectorAll('[data-mode]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.mode === id)));
+        if (animate) name.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180, easing: 'ease-out' });
+      };
+      const go = (id) => { if (id === current) return; mark(id, true); o.onMode(id); };
+      mark(o.mode, false);
+      sw.addEventListener('click', () => go(current === o.modes[1].id ? o.modes[0].id : o.modes[1].id));
+      seg.addEventListener('click', (e) => { const b = e.target.closest('[data-mode]'); if (b) go(b.dataset.mode); });
+    }
+    if (window.Theme && Theme.mount) Theme.mount();
+    wireTop();
+    wireDock();
+    wirePanel();
+    wireEditor();
+  }
+
+  // Scroll-edge fades: a solid page-coloured layer shaped by an alpha mask that is rendered once to a tall
+  // 1px-wide PNG. Solid colour + image mask keeps flat areas exact (CSS gradients get dithered, and a
+  // tinted image drifts by a level when scaled). Curve: smootherstep, so the fade has no visible start or end.
+  const smootherstep = (x) => x * x * x * (x * (6 * x - 15) + 10);
+  function easedTint({ opaqueUntil = 0, maxAlpha = 1, reverse = false } = {}) {
+    const H = 512;
+    const c = document.createElement('canvas');
+    c.width = 1; c.height = H;
+    const g = c.getContext('2d');
+    const img = g.createImageData(1, H);
+    for (let y = 0; y < H; y++) {
+      let t = y / (H - 1);
+      if (reverse) t = 1 - t;
+      const u = Math.min(1, Math.max(0, (t - opaqueUntil) / (1 - opaqueUntil)));
+      const a = maxAlpha * (1 - smootherstep(u));
+      img.data.set([0, 0, 0, Math.round(a * 255)], y * 4);
+    }
+    g.putImageData(img, 0, 0);
+    return c.toDataURL('image/png');
+  }
+  const edgeTint = () => easedTint({ opaqueUntil: 0.12 });
+
+  // One scroll edge, the same everywhere: the page header, the dock panel's header, and the top and bottom of
+  // every scroll area in a card or sheet. Ten backdrop-blur layers that get stronger towards the edge, plus a
+  // tint in the colour of the surface behind (--edge-bg) shaped by the eased mask above. A bottom edge is the
+  // same layer flipped.
+  let tintURL = '';
+  function edgeLayer(cls) {
+    const e = document.createElement('div');
+    e.className = `edge ${cls}`;
+    e.innerHTML = `<div class="pblur">${'<i></i>'.repeat(10)}</div><div class="edge-tint"></div>`;
+    tintURL = tintURL || edgeTint();
+    const t = e.lastChild;
+    t.style.webkitMaskImage = t.style.maskImage = `url(${tintURL})`;
+    return e;
+  }
+
+  // The heading of the section you are in: the last visible section heading that has scrolled under the bar.
+  function passedHeading() {
+    let last = null;
+    document.querySelectorAll('main .section-title').forEach((h) => {
+      if (h.offsetParent && h.getBoundingClientRect().bottom < 62) last = h;
+    });
+    return last ? last.textContent : '';
+  }
+  function wireTop() {
+    const top = $('topChrome');
+    const title = document.querySelector('.large-title');
+    const edge = top.querySelector('.edge-top');
+    const sec = $('secTitle');
+    let shown = '';
+    const onScroll = () => {
+      const y = Math.max(0, window.scrollY);
+      top.classList.toggle('scrolled', y > 2);
+      top.classList.toggle('collapsed', !!title && title.getBoundingClientRect().bottom < 62);
+      if (sec) {
+        const h = passedHeading();
+        if (h !== shown) {
+          shown = h;
+          if (h) {
+            sec.textContent = h;
+            sec.animate([{ opacity: 0, transform: 'translate(-50%, -30%)' }, { opacity: 1, transform: 'translate(-50%, -50%)' }], { duration: 200, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' });
+          }
+          sec.classList.toggle('on', !!h);
+        }
+      }
+      // The edge always starts at the top of the screen. At rest it only covers the bar itself (58px); as
+      // content scrolls under the bar it grows to its full 108px. Pages with a large title (subpages) have
+      // nothing under the bar for a while on wide screens, so there it grows over ~90px; otherwise the
+      // content sits right under the bar and the edge reaches full height within the first ~24px.
+      const REST = 58, FULL = 108, ramp = title && isWide() ? 90 : 24;
+      const h = REST + (FULL - REST) * Math.min(1, y / ramp);
+      edge.style.height = `calc(${h.toFixed(1)}px + env(safe-area-inset-top))`;
+    };
+    window.addEventListener('resize', onScroll);
+    window.addEventListener('scroll', onScroll, { passive: true });
+    onScroll();
+  }
+
+  // While one popup is open, the other button in the bar is muted (that is how you see where it came from).
+  function setMenu(open) {
+    $('accountMenu').classList.toggle('open', open);
+    if ($('abgBtn')) $('abgBtn').classList.toggle('muted', open);
+  }
+  function closeMenu() { setMenu(false); }
+  function wireDock() {
+    const menu = $('accountMenu');
+    $('accountBtn').addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (isPanelOpen()) closePanel();
+      setMenu(!menu.classList.contains('open'));
+    });
+    menu.querySelector('[data-logout]').addEventListener('click', async () => {
+      closeMenu();
+      if (await confirmDialog({ title: 'Abmelden?', text: 'Zum Anmelden brauchst du dann deinen Passkey oder einen neuen Link per E-Mail.', ok: 'Abmelden', destructive: true })) location.href = './anmelden.html';
+    });
+    document.addEventListener('pointerdown', (e) => {
+      if (menu.classList.contains('open') && !e.target.closest('.menu-anchor')) closeMenu();
+    }, true);
+
+    // Other capsules (Redaktion): a search field, or none at all.
+    if (opts.capsule === 'suche' || opts.capsule === 'none') {
+      const input = $('dockSearch');
+      if (input) {
+        input.addEventListener('input', () => opts.onSearch && opts.onSearch(input.value));
+        input.addEventListener('keydown', (e) => { if (e.key === 'Escape') { input.value = ''; input.blur(); opts.onSearch && opts.onSearch(''); } });
+      }
+      document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenu(); });
+      return;
+    }
+
+    // Tap toggles the list; swiping up on the capsule opens it (like the mini player).
+    const cap = $('abgBtn');
+    let sy = null, swiped = false;
+    cap.addEventListener('pointerdown', (e) => { sy = e.clientY; swiped = false; });
+    cap.addEventListener('pointermove', (e) => {
+      if (sy !== null && sy - e.clientY > 22) { sy = null; swiped = true; if (!isPanelOpen()) openPanel(); }
+    });
+    const clear = () => { sy = null; };
+    cap.addEventListener('pointerup', clear);
+    cap.addEventListener('pointercancel', clear);
+    cap.addEventListener('click', () => {
+      if (swiped) { swiped = false; return; }
+      isPanelOpen() ? closePanel() : openPanel();
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      if (isPanelOpen()) closePanel();
+      closeMenu();
+    });
+  }
+
+  /* Toast with an undo action: a white capsule on the floating layer, right above the bar. */
+  let toastTimer = null;
+  function toast(text, action, onAction) {
+    let t = $('toast');
+    if (!t) {
+      t = document.createElement('div');
+      t.className = 'toast';
+      t.id = 'toast';
+      t.setAttribute('role', 'status');
+      document.querySelector('.float-layer').append(t);
+    }
+    t.innerHTML = `<span class="toast-text"></span>${action ? '<button class="toast-btn hit" type="button"></button>' : ''}`;
+    t.querySelector('.toast-text').textContent = text;
+    const hide = () => { clearTimeout(toastTimer); t.classList.remove('shown'); };
+    if (action) {
+      const b = t.querySelector('.toast-btn');
+      b.textContent = action;
+      b.addEventListener('click', () => { hide(); onAction(); });
+    }
+    t.classList.remove('shown');
+    void t.offsetWidth;
+    t.classList.add('shown');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(hide, 4200);
+  }
+
+  /* Abgegeben list: a popover above the bar, exactly as wide as the bar, growing out of the capsule */
+  const isPanelOpen = () => $('panelRoot').classList.contains('shown');
+  let closeTimer = null;
+  let panelFade = () => {};
+
+  function positionPanel() {
+    const panel = $('panel');
+    const row = document.querySelector('.dock-row').getBoundingClientRect();
+    const cap = $('abgBtn').getBoundingClientRect();
+    panel.style.left = row.left + 'px';
+    panel.style.width = row.width + 'px';
+    panel.style.bottom = (window.innerHeight - row.top + 10) + 'px';
+    panel.style.transformOrigin = `${(cap.left + cap.width / 2 - row.left).toFixed(1)}px calc(100% + ${(10 + cap.height / 2).toFixed(1)}px)`;
+  }
+
+  // The panel and its scrim live on different layers but open and close together.
+  const panelRoots = () => [$('panelRoot'), $('scrimRoot')];
+  function openPanel() {
+    const root = $('panelRoot');
+    clearTimeout(closeTimer);
+    closeMenu();
+    panelRoots().forEach((r) => r.classList.add('open'));
+    positionPanel();
+    hasRendered = false;
+    refreshPanel();
+    $('panelBody').scrollTop = 0;
+    $('panel').classList.remove('scrolled');
+    $('abgBtn').setAttribute('aria-expanded', 'true');
+    $('accountBtn').classList.add('muted');
+    void root.offsetWidth;
+    panelRoots().forEach((r) => r.classList.add('shown'));
+  }
+
+  function closePanel() {
+    const root = $('panelRoot');
+    panelRoots().forEach((r) => r.classList.remove('shown'));
+    $('abgBtn').setAttribute('aria-expanded', 'false');
+    $('accountBtn').classList.remove('muted');
+    clearTimeout(closeTimer);
+    closeTimer = setTimeout(() => {
+      if (!root.classList.contains('shown')) {
+        panelRoots().forEach((r) => r.classList.remove('open'));
+      }
+    }, 320);
+  }
+
+  function wirePanel() {
+    $('scrim').addEventListener('click', closePanel);
+    $('panelClose').addEventListener('click', closePanel);
+    window.addEventListener('resize', () => { if (isPanelOpen()) positionPanel(); });
+    const body = $('panelBody');
+    body.addEventListener('scroll', () => $('panel').classList.toggle('scrolled', body.scrollTop > 2), { passive: true });
+    $('panelGrip').prepend(edgeLayer('panel-edge'));
+    panelFade = scrollFade(body, { top: false });
+  }
+
+  let hasRendered = false;
+  let renderedIds = new Set();
+
+  function refreshPanel() {
+    if (!$('panelRoot').classList.contains('open')) return;
+    const body = $('panelBody');
+    body.innerHTML = '';
+    const fresh = [];
+    const ids = [];
+    const mkLabel = (t) => { const el = document.createElement('div'); el.className = 'group-label'; el.textContent = t; return el; };
+    const mkGroup = () => { const el = document.createElement('div'); el.className = 'group'; return el; };
+    const groups = panelGroups().filter((g) => g.rows.length);
+    if (!groups.length) body.innerHTML = `<div class="panel-empty">${opts.panelEmpty || 'Noch nichts abgegeben.'}</div>`;
+    const ICON = { check: ICONS.checkSmall, lock: ICONS.lock, clock: ICONS.clock };
+    groups.forEach((grp) => {
+      const g = mkGroup();
+      grp.rows.forEach((r) => {
+        const row = document.createElement('div');
+        row.className = 'lrow' + (r.icon === 'lock' ? ' muted' : '');
+        row.dataset.id = r.id;
+        row.innerHTML = `<span class="lrow-icon${r.icon === 'check' ? '' : ' ' + (r.icon === 'lock' ? 'closed' : 'wait')}">${ICON[r.icon]}</span><span class="lrow-text"><span class="lrow-title"></span><span class="lrow-sub"></span></span>${r.action ? '<button class="small-btn" type="button"></button>' : ''}`;
+        row.querySelector('.lrow-title').textContent = r.title;
+        row.querySelector('.lrow-sub').textContent = r.detail;
+        if (r.open) {
+          row.classList.add('tappable');
+          row.addEventListener('click', () => r.open(r.id));
+        }
+        if (r.action) {
+          const b = row.querySelector('button');
+          b.textContent = r.action.label;
+          b.addEventListener('click', (e) => { e.stopPropagation(); r.action.fn(r.id, row); });
+        }
+        if (hasRendered && !renderedIds.has(r.id)) fresh.push(row);
+        ids.push(r.id);
+        g.append(row);
+      });
+      body.append(mkLabel(grp.label), g);
+    });
+    renderedIds = new Set(ids);
+    hasRendered = true;
+    requestAnimationFrame(() => panelFade());
+    fresh.forEach((row) => {
+      row.classList.add('entering');
+      void row.offsetHeight;
+      requestAnimationFrame(() => row.classList.remove('entering'));
+    });
+  }
+
+  // Student default: what you submitted (still changeable) and what has closed.
+  function panelGroups() {
+    if (opts.panelGroups) return opts.panelGroups();
+    const { done, closed } = opts.getLists();
+    const row = (id, icon, action) => Object.assign({ id, icon, action }, (({ title, detail }) => ({ title, detail }))(opts.describe(id)));
+    return [
+      { label: 'Noch änderbar', rows: done.map((id) => row(id, 'check', { label: 'Ändern', fn: openEditor })) },
+      { label: 'Beendet', rows: closed.map((id) => row(id, 'lock')) },
+    ];
+  }
+
+  // Switch what the bar's capsule and its list are about (Schüler: Abgegeben, Redaktion: Erledigt).
+  function configure(o) {
+    if (isPanelOpen()) closePanel();
+    closeMenu();
+    Object.assign(opts, { panelGroups: null, panelEmpty: null, themed: true }, o);
+    const t = document.querySelector('#abgBtn .cap-title');
+    if (t && o.capTitle) t.textContent = o.capTitle;
+    if (o.panelTitle) $('panelTitle').textContent = o.panelTitle;
+    hasRendered = false;
+  }
+
+  /* ─────────── "Ändern" modal ─────────── */
+  let editing = null; // { id, snap, root }
+  const isEditorOpen = () => !!editing;
+
+  function openEditor(id) {
+    const host = $('editHost');
+    closeMenu();
+    host.innerHTML = '';
+    const card = document.createElement('div');
+    card.className = 'card edit-card';
+    const root = Cards.render(id, { edit: true });
+    card.appendChild(root);
+    host.appendChild(card);
+    editing = { id, snap: Cards.snapshot(id), root };
+    root.querySelector('.q-close').addEventListener('click', cancelEditor);
+    root.querySelector('.card-cta').addEventListener('click', saveEditor);
+    dragToClose(card, cancelEditor);
+    const er = $('editRoot');
+    er.classList.add('open');
+    void er.offsetWidth;
+    er.classList.add('shown');
+  }
+
+  function closeEditor() {
+    const er = $('editRoot');
+    const id = editing && editing.id;
+    editing = null;
+    er.classList.remove('shown');
+    setTimeout(() => { if (!editing) { er.classList.remove('open'); $('editHost').innerHTML = ''; } }, 300);
+    return id;
+  }
+
+  function cancelEditor() {
+    if (!editing) return;
+    Cards.restore(editing.id, editing.snap);
+    closeEditor();
+  }
+
+  function saveEditor() {
+    if (!editing) return;
+    const { id, root } = editing;
+    if (!Cards.isValid(id)) { Cards.shake(root.parentElement.parentElement); return; }
+    if (!Cards.hasChanged(root, id)) { cancelEditor(); return; }
+    closeEditor();
+    refreshPanel();
+    // The row that changed acknowledges the save.
+    const row = $('panelBody').querySelector(`.lrow[data-id="${id}"]`);
+    if (row) { row.classList.remove('saved'); void row.offsetWidth; row.classList.add('saved'); }
+  }
+
+  /* Any card-shaped content as a modal (poll results, editors, sheets). Same overlay as "Ändern".
+     Modals stack: one opened from another (a ticket's text from its detail, "Enddatum ändern" from the
+     results) covers it, and closing it shows the one below again. */
+  let modalOpen = false;
+  const modals = [];
+  // Phones: sheets come up from the bottom. Wider screens: a centred card. Alerts are centred everywhere.
+  const sheetIn = (over) => (over || isWide()
+    ? [{ opacity: 0, transform: 'translateY(12px) scale(0.96)' }, { opacity: 1, transform: 'none' }]
+    : [{ transform: 'translateY(105%)' }, { transform: 'none' }]);
+  const EASE_IOS = 'cubic-bezier(0.32, 0.72, 0, 1)';
+  function showModal(content, { over = false } = {}) {
+    const host = $('editHost');
+    closeMenu();
+    closePop();
+    const tst = $('toast');
+    if (tst) { clearTimeout(toastTimer); tst.classList.remove('shown'); }
+    const card = document.createElement('div');
+    card.className = 'card edit-card';
+    card.appendChild(content);
+    content.querySelectorAll('[data-modal-close]').forEach((b) => b.addEventListener('click', closeModal));
+    const er = $('editRoot');
+    if (modals.length && modalOpen) {
+      modals[modals.length - 1].classList.add(over ? 'dimmed' : 'under');
+      if (over) card.classList.add('over');
+      host.appendChild(card);
+      modals.push(card);
+      card.animate(sheetIn(over), { duration: over ? 240 : 340, easing: EASE_IOS });
+      dragToClose(card);
+      return;
+    }
+    host.innerHTML = '';
+    host.appendChild(card);
+    modals.length = 0;
+    modals.push(card);
+    modalOpen = true;
+    dragToClose(card);
+    er.classList.add('open');
+    void er.offsetWidth;
+    er.classList.add('shown');
+  }
+  function closeModal() {
+    if (!modalOpen) return;
+    if (modals.length > 1) {
+      const gone = modals.pop();
+      gone.remove();
+      const below = modals[modals.length - 1];
+      if (gone.classList.contains('over')) { below.classList.remove('dimmed'); return; }
+      below.classList.remove('under');
+      below.animate([{ opacity: 0.4, transform: 'scale(0.98)' }, { opacity: 1, transform: 'none' }], { duration: 220, easing: EASE_IOS });
+      return;
+    }
+    modals.length = 0;
+    modalOpen = false;
+    const er = $('editRoot');
+    er.classList.remove('shown');
+    setTimeout(() => { if (!editing && !modalOpen) { er.classList.remove('open'); $('editHost').innerHTML = ''; } }, 300);
+  }
+  // A bottom sheet follows a pull down on its header and closes past ~1/4 of its height (or on a flick).
+  function dragToClose(card, close = closeModal) {
+    const head = card.querySelector('.q-head');
+    if (!head || card.classList.contains('alert-card')) return;
+    const grab = document.createElement('button');
+    grab.type = 'button';
+    grab.className = 'sheet-grab';
+    grab.setAttribute('aria-label', 'Schließen');
+    card.prepend(grab);
+    let dragged = false;
+    grab.addEventListener('click', () => { if (!dragged) close(); dragged = false; });
+    let y0 = null, dy = 0, t0 = 0;
+    const down = (el) => (e) => {
+      if (isWide() || (el === head && e.target.closest('button, input, textarea, a'))) return;
+      y0 = e.clientY; dy = 0; t0 = performance.now(); dragged = false;
+      el.setPointerCapture(e.pointerId);
+      card.style.transition = 'none';
+    };
+    const move = (e) => {
+      if (y0 == null) return;
+      dy = Math.max(0, e.clientY - y0);
+      if (dy > 4) dragged = true;
+      card.style.transform = `translateY(${dy}px)`;
+    };
+    [head, grab].forEach((el) => { el.addEventListener('pointerdown', down(el)); el.addEventListener('pointermove', move); });
+    const end = () => {
+      if (y0 == null) return;
+      const fast = dy / Math.max(1, performance.now() - t0) > 0.6;
+      y0 = null;
+      if (!dragged) { card.style.transition = ''; card.style.transform = ''; return; }
+      card.style.transition = '';
+      if (dy > card.offsetHeight / 4 || (fast && dy > 30)) {
+        card.animate([{ transform: `translateY(${dy}px)` }, { transform: 'translateY(105%)' }], { duration: 220, easing: 'ease-in' }).onfinish = () => { card.style.transform = ''; };
+        card.style.transform = 'translateY(105%)';
+        close();
+      } else {
+        card.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }], { duration: 260, easing: EASE_IOS });
+        card.style.transform = '';
+      }
+    };
+    [head, grab].forEach((el) => { el.addEventListener('pointerup', end); el.addEventListener('pointercancel', end); });
+  }
+  function closeAllModals() {
+    while (modals.length > 1) modals.pop().remove();
+    closeModal();
+  }
+
+  function shake(r) {
+    r.parentElement.animate([{ transform: 'translateX(0)' }, { transform: 'translateX(-8px)' }, { transform: 'translateX(7px)' }, { transform: 'translateX(-4px)' }, { transform: 'translateX(0)' }], { duration: 300 });
+  }
+  /* A sheet: ✕, title, body, the action at the bottom (foot: a secondary button before it). Every editor uses it. */
+  function sheet({ title, body, cta, ready = true, onOk, tall, focus, foot, cls }) {
+    const root = document.createElement('div');
+    root.className = `card-content q sheet${cls ? ` ${cls}` : ''}`;
+    root.innerHTML = `
+      <header class="q-head">
+        <button type="button" class="q-close" data-modal-close aria-label="Abbrechen">${ICONS.xmark}</button>
+        <h3 class="q-title">${title}</h3>
+      </header>
+      <div class="q-body">${body}</div>
+      <footer class="q-foot${foot ? ' pair' : ''}">${foot || ''}<button type="button" class="card-cta${ready ? '' : ' off'}" data-ok>${cta}</button></footer>`;
+    showModal(root);
+    if (tall) root.parentElement.classList.add('tall');
+    root.querySelector('[data-ok]').addEventListener('click', () => onOk(root));
+    if (focus) setTimeout(() => { const f = root.querySelector(focus); if (f) { f.focus(); if (f.select) f.select(); } }, 320);
+    return root;
+  }
+  /* A page pushed onto the current one (iOS navigation push): it slides in from the right with a back
+     button and a large title that moves into the bar as you scroll; the bottom bar stays. Used for
+     everything you open to look at (results, a ticket, a contribution, a person); tasks stay sheets.
+     push({ title, sub, render(host, page) }) → page { el, host, setTitle, setSub, repaint, close }.
+     The browser's back button closes it too. */
+  const pages = [];
+  function push({ title, sub = '', render, fill = false }) {
+    closeMenu();
+    closePop();
+    if (isPanelOpen()) closePanel();
+    const el = document.createElement('div');
+    el.className = `pushed${fill ? ' fill' : ''}`;
+    el.innerHTML = `
+      <div class="top-chrome pushed-top">
+        <div class="top-row"><button type="button" class="back-btn glass" aria-label="Zurück">${ICONS.back}</button><span class="inline-title"></span></div>
+      </div>
+      <main>
+        <header class="page hero"><h1 class="large-title"></h1><p class="hero-sub"></p></header>
+        <div class="page pushed-host"></div>
+      </main>`;
+    el.querySelector('.pushed-top').prepend(edgeLayer('edge-top'));
+    document.body.append(el);
+    document.documentElement.classList.add('has-pushed');
+    const host = el.querySelector('.pushed-host');
+    const page = {
+      el,
+      host,
+      setTitle(t) { el.querySelector('.large-title').textContent = t; el.querySelector('.inline-title').textContent = t; },
+      setSub(t) { const s = el.querySelector('.hero-sub'); s.textContent = t; s.hidden = !t; },
+      // The line under the title with parts (separators, an orange date), as on a card's meta line.
+      setSubHTML(html) { const s = el.querySelector('.hero-sub'); s.innerHTML = html; s.hidden = !html; s.classList.add('q-meta'); },
+      repaint() { render(host, page); },
+      close: () => popPage(),
+    };
+    page.setTitle(title);
+    page.setSub(sub);
+    render(host, page);
+    const top = el.querySelector('.pushed-top');
+    const big = el.querySelector('.large-title');
+    const edge = el.querySelector('.edge-top');
+    const onScroll = () => {
+      const y = el.scrollTop;
+      top.classList.toggle('collapsed', big.getBoundingClientRect().bottom < 62);
+      const h = 58 + 50 * Math.min(1, y / (isWide() ? 90 : 24));
+      edge.style.height = `calc(${h.toFixed(1)}px + env(safe-area-inset-top))`;
+    };
+    el.addEventListener('scroll', onScroll, { passive: true });
+    onScroll();
+    el.querySelector('.back-btn').addEventListener('click', () => history.back());
+    pages.push(el);
+    history.pushState({ pushed: pages.length }, '');
+    el.animate([{ transform: 'translateX(100%)' }, { transform: 'none' }], { duration: 340, easing: EASE_IOS });
+    const below = pages[pages.length - 2];
+    if (below) below.animate([{ transform: 'none' }, { transform: 'translateX(-24%)' }], { duration: 340, easing: EASE_IOS });
+    return page;
+  }
+  function popTop() {
+    const el = pages.pop();
+    if (!el) return;
+    const below = pages[pages.length - 1];
+    if (below) below.animate([{ transform: 'translateX(-24%)' }, { transform: 'none' }], { duration: 300, easing: EASE_IOS });
+    el.animate([{ transform: 'none' }, { transform: 'translateX(100%)' }], { duration: 280, easing: EASE_IOS }).onfinish = () => {
+      el.remove();
+      if (!pages.length) document.documentElement.classList.remove('has-pushed');
+    };
+  }
+  // Closing from code (after deleting what the page showed) goes through history like the back button.
+  function popPage() { if (pages.length) history.back(); }
+  window.addEventListener('popstate', () => { if (modalOpen) closeAllModals(); popTop(); });
+
+  /* The text editor (ticket texts, documents): a title, a few formats (bold, italic, heading, list, quote),
+     a word count. In the portal this is the Markdown editor (web/src/Editor.tsx).
+     textEditor({ sheetTitle, cta, title, body, extraHTML, onSave({ title, body, root }), allowEmpty }) */
+  const words = (html) => (String(html).replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').match(/[^\s]+/g) || []).length;
+  const wordsLabel = (n) => `${n} ${n === 1 ? 'Wort' : 'Wörter'}`;
+  // The format bar of a rich-text field: bold, italic, subheading, list, quote, and the word count.
+  const FORMAT_BAR = `<div class="tk-ed-bar" role="toolbar" aria-label="Format">
+            <button type="button" data-cmd="bold" aria-label="Fett"><b>B</b></button>
+            <button type="button" data-cmd="italic" aria-label="Kursiv"><i>I</i></button>
+            <button type="button" data-cmd="h3" aria-label="Zwischenüberschrift"><b>H</b></button>
+            <button type="button" data-cmd="insertUnorderedList" aria-label="Liste"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M9.5 7h10M9.5 12h10M9.5 17h10"/><circle cx="5" cy="7" r="1" fill="currentColor"/><circle cx="5" cy="12" r="1" fill="currentColor"/><circle cx="5" cy="17" r="1" fill="currentColor"/></svg></button>
+            <button type="button" data-cmd="blockquote" aria-label="Zitat"><span class="qg">“</span></button>
+            <span class="tk-ed-n"></span>
+          </div>`;
+  // Wires a format bar to its field. onSync(words) runs after every change of text or selection.
+  function wireFormat(bar, ed, onSync) {
+    const block = () => String(document.queryCommandValue('formatBlock') || '').toLowerCase();
+    const sync = () => {
+      const n = words(ed.innerHTML);
+      bar.querySelector('.tk-ed-n').textContent = n ? wordsLabel(n) : '';
+      if (!ed.textContent.trim() && !ed.querySelector('li')) ed.innerHTML = '';
+      const inside = document.activeElement === ed;
+      bar.querySelectorAll('[data-cmd]').forEach((b) => {
+        const c = b.dataset.cmd;
+        b.classList.toggle('on', inside && (c === 'h3' || c === 'blockquote' ? block() === c : document.queryCommandState(c)));
+      });
+      if (onSync) onSync(n);
+    };
+    bar.querySelectorAll('[data-cmd]').forEach((b) => {
+      b.addEventListener('mousedown', (e) => e.preventDefault()); // keep the selection
+      b.addEventListener('click', () => {
+        ed.focus();
+        document.execCommand('defaultParagraphSeparator', false, 'p');
+        const c = b.dataset.cmd;
+        if (c === 'h3' || c === 'blockquote') document.execCommand('formatBlock', false, block() === c ? 'p' : c);
+        else document.execCommand(c);
+        ed.dispatchEvent(new Event('input'));
+        sync();
+      });
+    });
+    ed.addEventListener('focus', () => document.execCommand('defaultParagraphSeparator', false, 'p'));
+    ['input', 'keyup', 'mouseup', 'blur', 'focus'].forEach((ev) => ed.addEventListener(ev, sync));
+    sync();
+    return sync;
+  }
+  function textEditor({ sheetTitle, cta, title = '', body = '', extraHTML = '', onSave, allowEmpty = false }) {
+    let ed = null;
+    const root = sheet({
+      title: sheetTitle,
+      cta,
+      ready: allowEmpty || !!words(body),
+      tall: true,
+      cls: 'tk-editor',
+      body: `
+        <div class="grp tk-ed">
+          <div class="row f-field"><input class="f-in f-in-title" type="text" placeholder="Titel" aria-label="Titel" maxlength="200" /></div>
+          ${FORMAT_BAR}
+          <div class="tk-ed-body tk-doc" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Text" data-ph="Schreib hier deinen Text …"></div>
+        </div>${extraHTML}`,
+      onOk: (r) => {
+        if (!allowEmpty && !words(ed.innerHTML)) { ed.focus(); return; }
+        const t = r.querySelector('.f-in-title').value.trim();
+        if (allowEmpty && !t) { shake(r); r.querySelector('.f-in-title').focus(); return; }
+        onSave({ title: t, body: ed.innerHTML.trim(), root: r });
+        closeModal();
+      },
+    });
+    root.querySelector('.f-in-title').value = title;
+    ed = root.querySelector('.tk-ed-body');
+    ed.innerHTML = body;
+    wireFormat(root.querySelector('.tk-ed-bar'), ed, (n) => { if (!allowEmpty) root.querySelector('[data-ok]').classList.toggle('off', !n); });
+    setTimeout(() => (title ? ed : root.querySelector('.f-in-title')).focus(), 320);
+    return root;
+  }
+
+  /* A question before something that cannot be undone. Resolves true for the second button. */
+  function confirmDialog({ title, text = '', ok, cancel = 'Abbrechen', destructive = false }) {
+    return new Promise((resolve) => {
+      const root = document.createElement('div');
+      root.className = 'card-content q alert';
+      root.innerHTML = `
+        <div class="alert-text"><h3 class="alert-title"></h3>${text ? '<p class="alert-sub"></p>' : ''}</div>
+        <footer class="q-foot pair">
+          <button type="button" class="card-cta secondary" data-no></button>
+          <button type="button" class="card-cta${destructive ? ' destructive' : ''}" data-yes></button>
+        </footer>`;
+      root.querySelector('.alert-title').textContent = title;
+      if (text) root.querySelector('.alert-sub').textContent = text;
+      root.querySelector('[data-no]').textContent = cancel;
+      root.querySelector('[data-yes]').textContent = ok;
+      let done = false;
+      const finish = (v) => { if (done) return; done = true; closeModal(); resolve(v); };
+      root.querySelector('[data-no]').addEventListener('click', () => finish(false));
+      root.querySelector('[data-yes]').addEventListener('click', () => finish(true));
+      showModal(root, { over: true });
+      root.parentElement.classList.add('alert-card');
+      // Side by side only while both labels fit on one line; otherwise stacked full width, as iOS does,
+      // with the action on top and Abbrechen under it.
+      const foot = root.querySelector('.q-foot');
+      if ([...foot.children].some((b) => b.scrollWidth > b.clientWidth + 1)) foot.classList.add('stacked');
+    });
+  }
+
+  /* A popover menu under (or above) the button it belongs to. items: { label, icon?, detail?, destructive?, fn } or '-' */
+  let pop = null;
+  function closePop() {
+    if (!pop) return;
+    const m = pop;
+    pop = null;
+    m.classList.remove('open');
+    setTimeout(() => m.remove(), 200);
+  }
+  function popMenu(anchor, items) {
+    if (pop && pop.anchor === anchor) { closePop(); return; }
+    closePop();
+    const m = document.createElement('div');
+    m.className = 'menu pop-menu' + (items.some((it) => it !== '-' && it.icon) ? '' : ' plain');
+    m.setAttribute('role', 'menu');
+    m.innerHTML = items.map((it, i) => (it === '-' ? '<div class="menu-sep"></div>' : `
+      <button class="menu-item${it.destructive ? ' destructive' : ''}${it.checked ? ' checked' : ''}" type="button" role="menuitem" data-i="${i}">
+        ${it.icon ? `<span class="mi-icon">${it.icon}</span>` : ''}<span class="mi-label"></span>${it.detail ? '<span class="mi-detail"></span>' : ''}${it.checked ? `<span class="mi-check">${ICONS.checkSmall}</span>` : ''}
+      </button>`)).join('');
+    items.forEach((it, i) => {
+      if (it === '-') return;
+      const b = m.querySelector(`[data-i="${i}"]`);
+      b.querySelector('.mi-label').textContent = it.label;
+      if (it.detail) b.querySelector('.mi-detail').textContent = it.detail;
+      b.addEventListener('click', (e) => { e.stopPropagation(); closePop(); it.fn && it.fn(); });
+    });
+    document.body.append(m);
+    const r = anchor.getBoundingClientRect();
+    const w = Math.min(260, window.innerWidth - 32);
+    const left = clamp(r.right - w, 16, window.innerWidth - 16 - w);
+    const h = m.offsetHeight;
+    const below = r.bottom + 8 + h < window.innerHeight - 16;
+    m.style.width = w + 'px';
+    m.style.left = left + 'px';
+    m.style.top = (below ? r.bottom + 8 : r.top - 8 - h) + 'px';
+    m.style.transformOrigin = `${(r.left + r.width / 2 - left).toFixed(0)}px ${below ? '-8px' : `${h + 8}px`}`;
+    m.anchor = anchor;
+    pop = m;
+    requestAnimationFrame(() => m.classList.add('open'));
+  }
+  document.addEventListener('pointerdown', (e) => { if (pop && !e.target.closest('.pop-menu') && !(pop.anchor && pop.anchor.contains(e.target))) closePop(); }, true);
+  document.addEventListener('keydown', (e) => { if (pop && e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); closePop(); } }, true);
+  window.addEventListener('resize', closePop);
+  window.addEventListener('scroll', closePop, { passive: true });
+
+  function wireEditor() {
+    $('editScrim').addEventListener('click', () => { if (modalOpen) closeModal(); else cancelEditor(); });
+    document.addEventListener('keydown', (e) => {
+      if (modalOpen && e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); closeModal(); return; }
+      if (!editing) return;
+      if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); cancelEditor(); return; }
+      if (e.target.closest('input, textarea')) return;
+      if (e.key === 'Enter') { e.preventDefault(); saveEditor(); }
+      else if (/^[1-9]$/.test(e.key) && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        if (Cards.pressDigit(editing.root, editing.id, Number(e.key) - 1)) e.preventDefault();
+      }
+    }, true);
+  }
+
+  function applyCapsule(s) {
+    if (opts.themed !== false && window.Theme && Theme.capsule && Theme.capsule(s, opts.getLists(), $('ring'), $('capSub'))) return;
+    const total = s.open + s.done;
+    const frac = total ? s.done / total : 1;
+    $('ringFill').style.strokeDashoffset = (RING_C * (1 - frac)).toFixed(2);
+    $('ring').classList.toggle('complete', s.open === 0);
+    $('capSub').textContent = s.open === 0 ? 'Alles erledigt' : `${s.done} von ${total}`;
+  }
+
+  const UI = {
+    mount,
+    // s = { open, done, closed, steckbriefDone } (counts). defer: wait for the card to land.
+    update(s, { defer = false } = {}) {
+      const sub = $('heroSub');
+      const themed = window.Theme && Theme.subtitle && Theme.subtitle(s);
+      if (sub) sub.textContent = themed || (s.open === 0 ? 'Alles abgegeben' : s.open === 1 ? '1 Frage offen' : `${s.open} Fragen offen`);
+      $('badgeDot').classList.toggle('hidden', !!s.steckbriefDone);
+      $('steckbriefBadge').classList.toggle('hidden', !!s.steckbriefDone);
+      if (defer) pendingCapsule = s;
+      else { pendingCapsule = null; applyCapsule(s); }
+    },
+    bounce(id) {
+      if (pendingCapsule) { applyCapsule(pendingCapsule); pendingCapsule = null; }
+      const cap = $('abgBtn');
+      if (id && opts.themed !== false && window.Theme && Theme.onCatch) Theme.onCatch(id, cap.getBoundingClientRect());
+      cap.classList.remove('catch');
+      void cap.offsetWidth;
+      cap.classList.add('catch');
+    },
+    refreshPanel,
+    configure,
+    openPanel,
+    closePanel,
+    openEditor,
+    toast,
+    showModal,
+    closeModal,
+    closeAllModals,
+    confirm: confirmDialog,
+    textEditor,
+    FORMAT_BAR,
+    wireFormat,
+    words,
+    wordsLabel,
+    push,
+    pop: popPage,
+    sheet,
+    shake,
+    popMenu,
+    closePop,
+    refreshTop: () => window.dispatchEvent(new Event('scroll')),
+    overlayOpen: () => modalOpen || !!pop || isEditorOpen() || isPanelOpen() || $('accountMenu').classList.contains('open'),
+  };
+
+  /* ─────────── Draggable controls ───────────
+     Segmented controls (the mode tab bar, Art, filters) get a sliding thumb you can also drag; switches
+     have a knob you can drag. A tap works as before. Wired automatically for every control on the page,
+     also ones rendered later; call sites only render buttons with aria-checked / aria-selected. */
+  const segLast = new Map(); // aria-label → last index, so a re-rendered control still slides
+  const segBtns = (seg) => [...seg.children].filter((b) => b.tagName === 'BUTTON');
+  const segIndex = (seg) => Math.max(0, segBtns(seg).findIndex((b) => b.getAttribute('aria-checked') === 'true' || b.getAttribute('aria-selected') === 'true'));
+  function wireSeg(seg) {
+    if (seg.dataset.seg) return;
+    seg.dataset.seg = '1';
+    seg.classList.add('seg');
+    const thumb = document.createElement('span');
+    thumb.className = 'seg-thumb';
+    seg.prepend(thumb);
+    seg.style.setProperty('--n', segBtns(seg).length);
+    const key = seg.getAttribute('aria-label') || '';
+    const now = segIndex(seg);
+    const from = segLast.has(key) ? segLast.get(key) : now;
+    seg.style.setProperty('--i', from);
+    if (from !== now) requestAnimationFrame(() => requestAnimationFrame(() => seg.style.setProperty('--i', now)));
+    segLast.set(key, now);
+    new MutationObserver(() => { const i = segIndex(seg); seg.style.setProperty('--i', i); segLast.set(key, i); })
+      .observe(seg, { subtree: true, attributes: true, attributeFilter: ['aria-checked', 'aria-selected'] });
+    let x0 = null, moved = false, w = 0, left = 0, start = 0;
+    seg.addEventListener('pointerdown', (e) => {
+      if (e.button > 0) return;
+      const r = seg.getBoundingClientRect();
+      w = (r.width - 6) / segBtns(seg).length;
+      left = r.left + 3;
+      start = segIndex(seg) * w;
+      x0 = e.clientX;
+      moved = false;
+    });
+    seg.addEventListener('pointermove', (e) => {
+      if (x0 == null) return;
+      if (!moved && Math.abs(e.clientX - x0) < 5) return;
+      if (!moved) { moved = true; seg.setPointerCapture(e.pointerId); seg.classList.add('dragging'); }
+      const dx = clamp(start + e.clientX - x0, 0, w * (segBtns(seg).length - 1));
+      seg.style.setProperty('--dx', `${dx}px`);
+      const near = Math.round(dx / w);
+      segBtns(seg).forEach((b, j) => b.classList.toggle('under', j === near));
+    });
+    const end = (e) => {
+      if (x0 == null) return;
+      x0 = null;
+      if (!moved) return;
+      seg.classList.remove('dragging');
+      segBtns(seg).forEach((b) => b.classList.remove('under'));
+      const dx = parseFloat(seg.style.getPropertyValue('--dx')) || 0;
+      const i = Math.round(dx / w);
+      suppressClick(seg);
+      if (i !== segIndex(seg)) segBtns(seg)[i].click();
+      else seg.style.setProperty('--i', i);
+      if (e && e.pointerId != null && seg.hasPointerCapture(e.pointerId)) seg.releasePointerCapture(e.pointerId);
+    };
+    seg.addEventListener('pointerup', end);
+    seg.addEventListener('pointercancel', end);
+  }
+  // After a drag, the click the browser sends at pointerup must not count as a tap.
+  function suppressClick(el) {
+    const stop = (ev) => { if (!ev.isTrusted) return; ev.stopPropagation(); ev.preventDefault(); };
+    el.addEventListener('click', stop, true);
+    setTimeout(() => el.removeEventListener('click', stop, true), 0);
+  }
+  function wireSwitch(sw) {
+    if (sw.dataset.drag) return;
+    sw.dataset.drag = '1';
+    let x0 = null, moved = false, start = 0;
+    sw.addEventListener('pointerdown', (e) => {
+      if (sw.disabled || e.button > 0) return;
+      x0 = e.clientX;
+      moved = false;
+      start = sw.getAttribute('aria-checked') === 'true' ? 22 : 0;
+    });
+    sw.addEventListener('pointermove', (e) => {
+      if (x0 == null) return;
+      if (!moved && Math.abs(e.clientX - x0) < 4) return;
+      if (!moved) { moved = true; sw.setPointerCapture(e.pointerId); sw.classList.add('dragging'); }
+      sw.style.setProperty('--kx', `${clamp(start + e.clientX - x0, 0, 22)}px`);
+    });
+    const end = () => {
+      if (x0 == null) return;
+      x0 = null;
+      if (!moved) return;
+      sw.classList.remove('dragging');
+      const on = (parseFloat(sw.style.getPropertyValue('--kx')) || 0) > 11;
+      suppressClick(sw);
+      if (on !== (sw.getAttribute('aria-checked') === 'true')) sw.click();
+    };
+    sw.addEventListener('pointerup', end);
+    sw.addEventListener('pointercancel', end);
+  }
+  function wireControls(root = document) {
+    root.querySelectorAll('.f-seg, .mode-seg').forEach(wireSeg);
+    root.querySelectorAll('.sw').forEach(wireSwitch);
+  }
+  new MutationObserver((list) => {
+    for (const m of list) for (const n of m.addedNodes) if (n.nodeType === 1) {
+      if (n.matches('.f-seg, .mode-seg')) wireSeg(n);
+      if (n.matches('.sw')) wireSwitch(n);
+      if (n.querySelector) wireControls(n);
+    }
+  }).observe(document.documentElement, { childList: true, subtree: true });
+  document.addEventListener('DOMContentLoaded', () => wireControls());
+
+  const gesture = { moved: false };
+
+  /* Date and time as iOS-style pills: German text on a grey capsule, the native picker on tap.
+     pill('date', '2026-12-14', 'data-x') → HTML; wirePills(root) keeps the text in step with the value. */
+  const pillText = (type, v) => {
+    if (!v) return type === 'date' ? 'Datum' : 'Uhrzeit';
+    if (type === 'time') return v;
+    return new Date(`${v}T00:00`).toLocaleDateString('de-DE', { day: 'numeric', month: 'short', year: 'numeric' });
+  };
+  const pill = (type, value, attrs = '') =>
+    `<span class="f-pill"><span class="f-pill-t">${pillText(type, value)}</span><input class="f-pill-in" type="${type}" value="${value}" ${attrs} /></span>`;
+  function wirePills(root) {
+    root.querySelectorAll('.f-pill-in').forEach((inp) => {
+      if (inp.dataset.wired) return;
+      inp.dataset.wired = '1';
+      const t = inp.previousElementSibling;
+      inp.addEventListener('input', () => { t.textContent = pillText(inp.type, inp.value); });
+      inp.addEventListener('change', () => { t.textContent = pillText(inp.type, inp.value); });
+      inp.addEventListener('click', () => { try { inp.showPicker(); } catch (e) { /* older browsers open it themselves */ } });
+    });
+  }
+
+  // A scroll container's edges: the shared edge layer (see edgeLayer) at each end of a container that
+  // overflows, growing with the distance to that end, up to max. The layers sit in the container's parent, so
+  // they stay put while the content scrolls under them.
+  function scrollFade(el, { top = true, bottom = true, max = 48 } = {}) {
+    const host = el.parentElement;
+    if (getComputedStyle(host).position === 'static') host.classList.add('edge-host'); // the layers are placed in it
+    host.querySelectorAll(':scope > .edge-scroll').forEach((x) => { if (!x._for || !x._for.isConnected) x.remove(); });
+    const mk = (cls) => { const x = edgeLayer(`edge-scroll ${cls}`); x._for = el; host.append(x); return x; };
+    const t = top ? mk('edge-head') : null;
+    const b = bottom ? mk('edge-bot') : null;
+    const update = () => {
+      const room = el.scrollHeight - el.clientHeight;
+      const over = room > 1;
+      el.classList.toggle('overflowing', over);
+      const y = el.offsetTop;
+      // The container's padding is the part under the title / footer (--under): the edge always spans it,
+      // and grows past it with the distance scrolled, by up to max.
+      const cs = getComputedStyle(el);
+      const pt = parseFloat(cs.paddingTop) || 0;
+      const pb = parseFloat(cs.paddingBottom) || 0;
+      // Each layer also reaches a pixel past the area's outer end (offsetTop is rounded, and browsers round
+      // fractional edges differently), so no hairline of unfaded content can show at the very top or bottom.
+      const size = (pad, d) => (over ? pad + Math.max(0, Math.min(max, d)) + 1 : 0);
+      if (t) { const h = size(pt, el.scrollTop); t.style.top = `${y - 1}px`; t.style.height = `${h.toFixed(1)}px`; }
+      if (b) { const h = size(pb, room - el.scrollTop); b.style.top = `${(y + el.clientHeight + 1 - h).toFixed(1)}px`; b.style.height = `${h.toFixed(1)}px`; }
+    };
+    el.addEventListener('scroll', update, { passive: true });
+    // Re-place on any size change of the area or its parent (fonts arriving late move the area, too)
+    if (window.ResizeObserver) { const ro = new ResizeObserver(update); ro.observe(el); ro.observe(host); }
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { if (el.isConnected) update(); });
+    update();
+    return update;
+  }
+
+  // Release velocity from the last ~100 ms of samples (px/ms), not just the final event.
+  function makeVelocity() {
+    let pts = [];
+    return {
+      reset(x) { pts = [[x, performance.now()]]; },
+      add(x) {
+        const t = performance.now();
+        pts.push([x, t]);
+        while (pts.length > 2 && t - pts[0][1] > 100) pts.shift();
+      },
+      get() {
+        if (pts.length < 2) return 0;
+        const [x0, t0] = pts[0];
+        const [x1, t1] = pts[pts.length - 1];
+        if (performance.now() - t1 > 80) return 0; // finger rested before letting go
+        return (x1 - x0) / Math.max(8, t1 - t0);
+      },
+    };
+  }
+  window.P = { pill, wirePills, gesture, makeVelocity, scrollFade, $, clamp, lerp, smoothstep, rubberBand, springStep, easeInOutCubic, isWide, CommitPill, Drop, UI, ICONS };
+})();
