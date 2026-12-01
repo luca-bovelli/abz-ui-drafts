@@ -1,7 +1,8 @@
 'use strict';
 /* Design variants for the whole draft set (every page loads this in <head>).
    magazin: the editorial variant (magazin.css). On for ?v=magazin and for the rest of the tab after that,
-   off again with ?v=basis (also remembered for the tab); on by default on the Netlify site abz-ui-magazin. The character variants of
+   off again with ?v=basis (also remembered for the tab); on by default under /magazin/ (the Pages copy) and on a host
+   named *magazin*. The character variants of
    themes.js (?v=jahrbuch …) are separate and switch this one off for their page. */
 (function () {
   const FONTS = {
